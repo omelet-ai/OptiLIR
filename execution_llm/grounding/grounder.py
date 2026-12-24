@@ -64,8 +64,8 @@ RANK_WEIGHTS: dict[str, tuple[str, str]] = {"routing": ("10/11", "1/11")}
 
 class GroundingError(ValueError):
     """The IR parsed but cannot be grounded: a population slot that needs catalog members, one
-    constraint stated twice with the same strength, a composition line that names a missing objective,
-    an unknown rule family, ..."""
+    constraint stated twice with the same strength, one objective stated twice, a composition line that
+    names a missing objective or gives a weight that is not positive, an unknown rule family, ..."""
 
 
 @dataclass(frozen=True)
@@ -365,9 +365,12 @@ def _stated_weights(objective_refs: list[str], composition: Composition) -> dict
         if not 1 <= index <= len(objective_refs):
             raise GroundingError(f"COMPOSE names an objective index that has no frame: {index}")
         try:
-            stated[objective_refs[index - 1]] = Fraction(weight)
+            share = Fraction(weight)
         except (ValueError, ZeroDivisionError) as error:  # e.g. "1/0" from output decoded without the grammar
             raise GroundingError(f"COMPOSE weight is not a valid fraction: {weight!r}") from error
+        if share <= 0:  # the grammar admits a zero weight; a decision holds positive weights only
+            raise GroundingError(f"COMPOSE weight is not positive: {weight!r}")
+        stated[objective_refs[index - 1]] = share
     rest = [ref for ref in objective_refs if ref not in stated]
     out = {ref: _fraction(w) for ref, w in stated.items()}
     if rest:

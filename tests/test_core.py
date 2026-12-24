@@ -343,6 +343,28 @@ def test_grading_fills_in_the_default_the_registry_declares(registry_path):
     assert argument.value.model_dump(mode="json") == {"type": "duration", "value": "45", "unit_ref": "unit:hour"}
 
 
+@pytest.mark.parametrize("composition", ["", "\nCOMPOSE(weighted_sum: 1=1/2, 2=1/2)", "\nCOMPOSE(lexicographic: 1 > 2)"])
+def test_an_objective_stated_twice_is_a_grounding_error(registry_path, composition):
+    from execution_llm.grounding.decide import decide, domain_inputs
+    from execution_llm.grounding.grounder import GroundingError
+
+    domain_inputs.cache_clear()
+    ir = "MINIMIZE( SUM(x0 in routes: travel_distance(x0)) )\nMINIMIZE( SUM(x1 in routes: travel_distance(x1)) )"
+    with pytest.raises(GroundingError, match="same objective: objective:distance_cost"):
+        decide(ir + composition, "routing", "x")
+
+
+@pytest.mark.parametrize("weight", ["0", "0/5", "0.0", "-1/2"])
+def test_a_composition_weight_that_is_not_positive_is_a_grounding_error(weight):
+    from execution_llm.grounding.grounder import GroundingError, _stated_weights
+    from execution_llm.tier2.emit import Composition
+
+    refs = ["objective:a", "objective:b"]
+    for weights in ({1: "1", 2: weight}, {1: weight}):
+        with pytest.raises(GroundingError, match="not positive"):
+            _stated_weights(refs, Composition("weighted_sum", weights=weights))
+
+
 def test_an_objective_the_registry_does_not_declare_is_a_grounding_error(registry_path):
     from execution_llm.grounding.decide import decide, domain_inputs
     from execution_llm.grounding.grounder import GroundingError
