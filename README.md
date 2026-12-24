@@ -212,9 +212,9 @@ The sample below runs with `registry.json`. Another registry must declare every 
 constraint the IR maps to, with a value policy (the slot's type, unit, default and bounds) for each of
 their slots (here `constraint:max_distance`); the tiny test registry is not enough. Grounding raises
 `GroundingError` (a `ValueError`) when the registry lacks one. Some well-formed IRs raise it too: two
-frames with the same mark on one constraint, or a meaning the code recognizes but the registry does not
-declare (such as a routing min-max objective under `registry.json`). Callers must handle it, as
-`scripts/evaluate.py` does (`ground_error`).
+frames with the same mark on one constraint, two frames on one objective, a `COMPOSE` weight of zero, or a
+meaning the code recognizes but the registry does not declare (such as a routing min-max objective under
+`registry.json`). Callers must handle it, as `scripts/evaluate.py` does (`ground_error`).
 
 ```python
 from execution_llm.grounding.decide import decide, user_text
