@@ -302,6 +302,31 @@ def test_grounding_contracts_use_only_the_supplied_registry(registry_path):
     assert rank_only("거리 먼저, 그다음 시간") and not rank_only("거리 먼저, 시간은 절대 맞바꾸지 마")
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("거리를 희생하지 말고 그다음 시간을 줄여줘", False),
+        ("거리는 양보하지 마시고 그다음 시간을 줄여줘", False),
+        ("거리 희생 없이 그다음 시간을 줄여줘", False),
+        ("Distance first, then time. Never sacrifice distance for time.", False),
+        ("Distance first, then time, without sacrificing distance.", False),
+        ("거리를 조금 희생해도 괜찮으니 시간 먼저, 그다음 거리", True),
+        ("거리를 꼭 양보하지 않아도 되지만 시간 먼저, 그다음 거리", True),
+        ("Time first, then distance. You can sacrifice some distance.", True),
+        # "절대" on a numeric limit leaves the order as it is; on the order itself it still counts
+        ("경로는 절대 80km를 넘기지 말고, 거리 먼저 그다음 시간을 줄여줘", True),
+        ("경로는 80km를 절대 넘기지 말고, 거리 먼저 그다음 시간을 줄여줘", True),
+        ("경로는 절대로 1,000 km를 초과하면 안 되고, 거리 먼저 그다음 시간", True),
+        ("경로는 절대 80km를 넘기지 말고, 거리 먼저 그다음 시간인데 순서는 절대 바뀌면 안 돼요", False),
+        ("거리 먼저 그다음 시간, 순서는 절대 바꾸지 말고 경로는 80km를 넘기지 마", False),
+    ],
+)
+def test_rank_only_reads_sacrifice_and_limit_wording(text, expected):
+    from execution_llm.grounding.decide import rank_only
+
+    assert rank_only(text) is expected
+
+
 def test_a_constraint_the_registry_does_not_declare_is_a_grounding_error(registry_path):
     from execution_llm.grounding.decide import decide, domain_inputs
     from execution_llm.grounding.grounder import GroundingError
