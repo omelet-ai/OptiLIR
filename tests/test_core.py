@@ -118,9 +118,19 @@ def test_release_irs_parse_and_reemit_canonically(domain, ir):
     assert ir_digest(parse_problem(text, vocab), vocab) == ir_digest(parsed, vocab)
 
 
+def test_boolean_accessor_keeps_both_arguments():
+    vocab = SURFACES["nurse"].vocab
+    ir = "EACH(x0 in workers): EACH(x1 in shift_instances WHERE NOT eligible(x0, x1)): NOT ASSIGNED_TO(x0, x1)"
+    assert emit_problem(list(parse_problem(ir, vocab).frames), vocab) == ir
+
+
 # Malformed or truncated outputs, each tripping a different failure inside the parser.
 MALFORMED = [
     ("routing", "MINIMIZE( SUM(x0 in routes: no_such_measure(x0)) )"),
+    ("routing", "MINIMIZE( SUM(x0 in routes: travel_distance(x0, HOLE(value))) )"),
+    ("routing", "EACH((x0, x1) in pairs(visits, same_coordinate)): TOGETHER(x0, x1, route, HOLE(value))"),
+    ("retail", "MAXIMIZE( profit[x0] )"),
+    ("routing", "EACH(x0 in routes): travel_distance(x0[x1]) <= 5 km"),
     ("routing", "MINIMIZE( SUM(x0 in"),
     ("routing", "[HARD]"),
     ("routing", "[HARD] EACH(x0 in visits): TOGETHER(x0, x0)"),
@@ -139,18 +149,18 @@ def test_unparsable_output_is_a_value_error(domain, ir):
         parse_problem(ir, SURFACES[domain].vocab)
 
 
-def test_evaluation_scores_malformed_outputs_per_row(monkeypatch):
+@pytest.mark.parametrize(("domain", "ir"), MALFORMED)
+def test_evaluation_scores_malformed_outputs_per_row(monkeypatch, domain, ir):
     import importlib.util
 
     monkeypatch.delenv("EXECUTION_LLM_REGISTRY", raising=False)
     spec = importlib.util.spec_from_file_location("evaluate", ROOT / "scripts" / "evaluate.py")
     evaluate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(evaluate)
-    domain, ir = RELEASE_IRS[0]
-    row = {"id": "t", "domain": domain, "decision_kind": "execute", "stratum": "t", "language": "en", "ir": ir}
-    results = evaluate.score([row] * 3, ["MINIMIZE( SUM(x0 in", "[HARD]", ir])
-    assert [r["outcome"] for r in results] == ["parse_error", "parse_error", None]
-    assert [r["ir_match"] for r in results] == [False, False, True]
+    row = {"id": "t", "domain": domain, "decision_kind": "unsupported", "stratum": "t", "language": "en", "ir": NO_INTENT}
+    results = evaluate.score([row, row], [ir, NO_INTENT])
+    assert [r["outcome"] for r in results] == ["parse_error", None]
+    assert [r["ir_match"] for r in results] == [False, True]
 
 
 def test_composition_weight_that_is_no_fraction_is_a_grounding_error():
