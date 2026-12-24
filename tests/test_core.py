@@ -153,6 +153,32 @@ def test_evaluation_scores_malformed_outputs_per_row(monkeypatch):
     assert [r["ir_match"] for r in results] == [False, False, True]
 
 
+ROUTING_OBJECTIVES = "MINIMIZE( SUM(x0 in routes: travel_distance(x0)) )\nMINIMIZE( SUM(x1 in routes: duration(x1)) )"
+
+
+@pytest.mark.parametrize("weights", ["1=1/4, 1=3/4", "1=3/4, 1=1/4", "1=1/2, 1=1/2", "1=1/4, 01=3/4"])
+def test_weighted_sum_rejects_duplicate_objective_indices(weights, registry_path):
+    from execution_llm.grounding.grounder import ground_ir
+    from execution_llm.grounding.inputs import sampler_inputs
+
+    ir = f"{ROUTING_OBJECTIVES}\nCOMPOSE(weighted_sum: {weights})"
+    surface = SURFACES["routing"]
+    with pytest.raises(ValueError, match="duplicate objective index 1"):
+        parse_problem(ir, surface.vocab)
+    with pytest.raises(ValueError, match="duplicate objective index 1"):
+        ground_ir(ir, sampler_inputs("routing"), surface)
+
+
+def test_partial_weighted_sum_leaves_the_remainder_for_the_other_objective():
+    from execution_llm.grounding.grounder import _stated_weights
+
+    ir = f"{ROUTING_OBJECTIVES}\nCOMPOSE(weighted_sum: 1=1/4)"
+    composition = parse_problem(ir, SURFACES["routing"].vocab).composition
+    assert composition is not None and composition.weights == {1: "1/4"}
+    refs = ["objective:distance_cost", "objective:duration_cost"]
+    assert _stated_weights(refs, composition) == {"objective:distance_cost": "1/4", "objective:duration_cost": "3/4"}
+
+
 def test_composition_weight_that_is_no_fraction_is_a_grounding_error():
     from execution_llm.grounding.grounder import GroundingError, _stated_weights
     from execution_llm.tier2.emit import Composition
