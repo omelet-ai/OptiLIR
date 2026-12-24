@@ -12,12 +12,15 @@ import dataclasses
 import json
 import re
 from functools import cache
+from hashlib import sha256
+from pathlib import Path
 
 from execution_llm.grading import _canonicalize
 from execution_llm.grounding.catalogs import nurse_fixture, retail_fixture
 from execution_llm.grounding.grounder import ground_full
 from execution_llm.grounding.inputs import SamplerInputs, sampler_inputs
 from execution_llm.schema.decision import normalized_jcs_bytes
+from execution_llm.schema.registry import registry_path
 from execution_llm.tier2.domains import SURFACES
 from execution_llm.tier2.emit import parse_problem
 
@@ -42,12 +45,20 @@ def user_text(messages: list[dict]) -> str:
     return " ".join(m["content"] for m in messages if m["role"] == "user")
 
 
-@cache
 def domain_inputs(domain: str) -> SamplerInputs:
     """The grounding inputs of one domain, built from the supplied registry, with the authored nurse and
     retail catalog fixtures."""
+    path = registry_path().resolve()
+    return _domain_inputs(domain, path, sha256(path.read_bytes()).digest())
+
+
+@cache
+def _domain_inputs(domain: str, path: Path, digest: bytes) -> SamplerInputs:
     catalog = {"nurse": nurse_fixture, "retail": retail_fixture}.get(domain)
     return sampler_inputs(domain, corpus_catalog=catalog() if catalog else None)  # type: ignore[arg-type]
+
+
+domain_inputs.cache_clear = _domain_inputs.cache_clear
 
 
 def decide(ir: str, domain: str, text: str | None = None) -> dict:

@@ -56,12 +56,16 @@ class Registry(_FrozenModel):
         return self
 
 
-def load_registry(path: str | Path | None = None) -> Registry:
-    """Read the registry JSON file at ``path`` or ``$EXECUTION_LLM_REGISTRY``; there is no bundled fallback."""
+def registry_path(path: str | Path | None = None) -> Path:
     selected = path if path is not None else os.environ.get("EXECUTION_LLM_REGISTRY")
     if not selected:
         raise ValueError("EXECUTION_LLM_REGISTRY is required: set it or pass the path of a registry JSON file")
-    return Registry.model_validate_json(Path(selected).read_bytes(), strict=True)
+    return Path(selected)
+
+
+def load_registry(path: str | Path | None = None) -> Registry:
+    """Read the registry JSON file at ``path`` or ``$EXECUTION_LLM_REGISTRY``; there is no bundled fallback."""
+    return Registry.model_validate_json(registry_path(path).read_bytes(), strict=True)
 
 
 def domain_projection(

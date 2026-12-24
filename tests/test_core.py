@@ -205,8 +205,7 @@ _DECLARED = {
 }
 
 
-@pytest.fixture
-def registry_path(tmp_path, monkeypatch):
+def _registry(declared):
     entries = {}
     for domain, server in (
         ("routing", "advanced-routing"),
@@ -218,7 +217,7 @@ def registry_path(tmp_path, monkeypatch):
             semantic_version="authored-test-1",
             composition_methods=("weighted_sum",),
             max_weighted_terms=1,
-            **_DECLARED[domain],
+            **declared[domain],
         )
         _, ref = _semantic_ref(semantic)
         entries[domain] = RegistryEntry(
@@ -232,8 +231,13 @@ def registry_path(tmp_path, monkeypatch):
                 rejection_reason="test fixture has no solver binding",
             ),
         )
+    return Registry(domains=entries)
+
+
+@pytest.fixture
+def registry_path(tmp_path, monkeypatch):
     path = tmp_path / "registry.json"
-    path.write_text(Registry(domains=entries).model_dump_json(), encoding="utf-8")
+    path.write_text(_registry(_DECLARED).model_dump_json(), encoding="utf-8")
     monkeypatch.setenv("EXECUTION_LLM_REGISTRY", str(path))
     return path
 
@@ -275,6 +279,45 @@ def test_registry_rejects_bad_data(registry_path, fault):
     registry_path.write_text("{" if fault == "malformed" else json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError):
         domain_projection("routing")
+
+
+def test_domain_inputs_follow_the_active_registry(registry_path, tmp_path, monkeypatch):
+    from execution_llm.grounding.decide import decide, domain_inputs
+
+    ir = (
+        "MINIMIZE( SUM(w in workers: overtime_hours(w)) )\n"
+        "EACH(w in workers): EACH(win in windows(WEEK, 1)): "
+        "SUM(a in assignments(w) WHERE DURING(interval(a), win): work_hours(a)) <= 44 h"
+    )
+
+    def strength():
+        return decide(ir, "nurse")["decision"]["constraints"][0]["strength"]["kind"]
+
+    inputs = domain_inputs("nurse")
+    assert strength() == "soft"
+    assert domain_inputs("nurse") is inputs
+
+    nurse = _DECLARED["nurse"]
+    hard = nurse["constraints"][0].model_copy(update={"default_hardness": "hard"})
+    alternate = _registry({**_DECLARED, "nurse": {**nurse, "constraints": (hard,)}})
+    path = tmp_path / "alternate.json"
+    path.write_text(alternate.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("EXECUTION_LLM_REGISTRY", str(path))
+    assert strength() == "hard"
+
+    path.write_bytes(registry_path.read_bytes())
+    assert strength() == "soft"
+    assert domain_inputs("nurse") is not inputs
+
+    monkeypatch.setenv("EXECUTION_LLM_REGISTRY", str(tmp_path / "missing.json"))
+    with pytest.raises(FileNotFoundError):
+        decide(ir, "nurse")
+    with pytest.raises(SystemExit, match="FileNotFoundError"):
+        _evaluate_script().check_registry([{"domain": "nurse"}])
+
+    monkeypatch.delenv("EXECUTION_LLM_REGISTRY")
+    with pytest.raises(ValueError, match="EXECUTION_LLM_REGISTRY"):
+        decide(ir, "nurse")
 
 
 def test_grounding_contracts_use_only_the_supplied_registry(registry_path):
