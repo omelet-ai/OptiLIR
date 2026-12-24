@@ -352,6 +352,30 @@ def test_an_objective_the_registry_does_not_declare_is_a_grounding_error(registr
         decide("MINIMIZE( SUM(x0 in routes: fuel_cost(x0)) )", "routing", "x")
 
 
+@pytest.mark.parametrize("position", [0, 1, 2])
+def test_an_avoid_stockouts_rule_does_not_shift_the_stated_weights(position):
+    from execution_llm.grounding.grounder import STOCKOUT_OBJECTIVE, _landed, _rewrite, _stated_weights
+
+    surface = SURFACES["retail"]
+    lines = ["MAXIMIZE( profit )", "MINIMIZE( waste_rate )"]
+    lines.insert(position, "EACH(d in days(horizon)): in_stock(d)")
+    parsed = parse_problem("\n".join([*lines, "COMPOSE(weighted_sum: 1=3/5, 2=1/5)"]), surface.vocab)
+    frames, notices = _rewrite(parsed, surface)
+    assert [notice.code for notice in notices] == ["stockout_objective"]
+    refs = [ref for frame in frames for ref in _landed(frame, surface)]
+    assert _stated_weights(refs, parsed.composition) == {
+        "objective:maximize_profit": "3/5",
+        "objective:minimize_waste": "1/5",
+        "objective:minimize_stockout": "1/5",
+    }
+    # a stockout objective the user states as such is counted where it is written
+    stated = parse_problem("\n".join([STOCKOUT_OBJECTIVE, *lines]), surface.vocab)
+    frames, _ = _rewrite(stated, surface)
+    assert [ref for frame in frames for ref in _landed(frame, surface)] == [
+        "objective:minimize_stockout", "objective:maximize_profit", "objective:minimize_waste",
+    ]
+
+
 def test_completeness_checks_the_parameters_a_signature_declares():
     from execution_llm.grading import GradingSignature, _check_required_completeness
     from execution_llm.schema.decision import (
