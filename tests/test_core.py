@@ -161,6 +161,30 @@ def test_composition_weight_that_is_no_fraction_is_a_grounding_error():
         _stated_weights(["objective:a", "objective:b"], Composition("weighted_sum", weights={1: "1/0"}))
 
 
+# A variable no binder declares, whose name is one the renumbering would give to a binder.
+UNBOUND = [
+    ("MINIMIZE( SUM(x1 in routes: travel_distance(x0)) )", "MINIMIZE( SUM(x1 in routes: travel_distance(x1)) )"),
+    ("EACH(x1 in routes): travel_distance(x0) <= 80 km", "EACH(x1 in routes): travel_distance(x1) <= 80 km"),
+    (
+        "EACH((x2, x3) in pairs(visits, same_coordinate)): TOGETHER(x0, x1, route)",
+        "EACH((x2, x3) in pairs(visits, same_coordinate)): TOGETHER(x2, x3, route)",
+    ),
+]
+
+
+@pytest.mark.parametrize(("unbound", "bound"), UNBOUND)
+def test_renumbering_does_not_bind_an_unbound_variable(unbound, bound):
+    from execution_llm.grounding.cover import Frame, cover
+
+    surface = SURFACES["routing"]
+    parsed, meant = (parse_problem(ir, surface.vocab) for ir in (unbound, bound))
+    assert ir_digest(parsed, surface.vocab) != ir_digest(meant, surface.vocab)
+    assert not cover(Frame(parsed.frames[0][0]), surface).matches
+    assert cover(Frame(meant.frames[0][0]), surface).matches
+    text = emit_problem(list(parsed.frames), surface.vocab)
+    assert ir_digest(parse_problem(text, surface.vocab), surface.vocab) == ir_digest(parsed, surface.vocab)
+
+
 def test_parser_runs_without_site_packages():
     code = (
         "import sys; sys.path.insert(0, sys.argv[1]); "
@@ -296,6 +320,9 @@ def test_grounding_contracts_use_only_the_supplied_registry(registry_path):
     result = decide("MINIMIZE( SUM(x0 in routes: travel_distance(x0)) )", "routing", "총 이동거리를 줄여줘")
     assert result["decision"]["kind"] == "execute" and result["fleet"] is None
     assert decide("CLARIFY(intent)", "routing")["decision"]["kind"] == "clarify"
+    # x0 is bound by nothing here, although renumbering the binder alone would make it x0
+    unbound = decide("MINIMIZE( SUM(x1 in routes: travel_distance(x0)) )", "routing")["decision"]
+    assert (unbound["kind"], unbound["reason_code"]) == ("unsupported", "semantic_not_declared")
     with pytest.raises(ValueError):
         decide("not an IR", "routing")
     assert user_text([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}]) == "a c"

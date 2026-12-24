@@ -9,7 +9,7 @@ docstrings and section headers below are:
   over positions, where an EACH of bounds folds back into the extremum;
 - NF-7: flatten nested ANDs and sort and deduplicate their items, order the two arguments of
   TOGETHER and OVERLAPS, and order the binders of an EACH chain by dependency;
-- EN-2: renumber binders x0, x1, ... in one preorder walk;
+- EN-2: renumber binders x0, x1, ... in one preorder walk, skipping the name of any unbound variable;
 - EN-3/EN-4: exact decimals, rescaled to the base unit;
 - EN-6: canonical bytes (sorted-key JSON without whitespace, strings in NFC) and the erased
   form used as an ordering key.
@@ -540,6 +540,14 @@ def _binder_names(node: Node) -> list[str]:
     return []
 
 
+def _unbound_names(node: Node, bound: frozenset[str] = frozenset()) -> set[str]:
+    """The variables no enclosing binder declares; a binder's scope is every seat of its node, as in `erased`."""
+    if node.get("op") == "var":
+        return set() if node["ref"] in bound else {node["ref"]}
+    bound = bound.union(_binder_names(node))
+    return {name for _, child in _children(node) for name in _unbound_names(child, bound)}
+
+
 def _mentions(node: Node, names: set[str]) -> bool:
     return any(n.get("op") == "var" and n["ref"] in names for n in walk(node))
 
@@ -614,9 +622,11 @@ def renumber(node: Node) -> Node:
 
 def renumber_from(node: Node, start: int) -> tuple[Node, int]:
     """`renumber` starting at x{start}; returns the tree and the next free index, so the frames of one
-    problem continue a single numbering, as the canonical IR text does."""
+    problem continue a single numbering, as the canonical IR text does. The name of an unbound variable is
+    skipped: a binder that took it would bind that variable, and a malformed frame would read as a valid one."""
 
     counter = [start]
+    unbound = _unbound_names(node)
 
     def go(n: Node, env: dict[str, str]) -> Node:
         if n.get("op") == "var":
@@ -625,7 +635,9 @@ def renumber_from(node: Node, start: int) -> tuple[Node, int]:
         out: Node = {}
         names = _binder_names(n)
         fresh = []
-        for name in names:
+        for _ in names:
+            while f"x{counter[0]}" in unbound:
+                counter[0] += 1
             fresh.append(f"x{counter[0]}")
             counter[0] += 1
         # every seat of a binder node is inside its scope (a WHERE filter mentions the binder),

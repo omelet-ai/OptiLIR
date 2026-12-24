@@ -53,7 +53,9 @@ from execution_llm.tier2.surface import DomainSurface
 # stockout objective.
 # 2026-10-24.1: UNSPECIFIED aggregations through the plain-reading table, UNEXPRESSED residual lines and
 # UNDECIDED bound values.
-GROUNDER_VERSION = "2026-10-24.1"
+# 2026-12-25.1: a variable no binder declares stays unbound when binders are renumbered, so its frame covers
+# nothing.
+GROUNDER_VERSION = "2026-12-25.1"
 
 # Rank-only priority ("X first, then Y", no numbers) on a stack that declares no lexicographic method
 # executes as a weighted sum with these per-domain weights (routing 10:1). Nurse and retail define none.
