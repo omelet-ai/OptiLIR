@@ -53,7 +53,9 @@ from execution_llm.tier2.surface import DomainSurface
 # stockout objective.
 # 2026-10-24.1: UNSPECIFIED aggregations through the plain-reading table, UNEXPRESSED residual lines and
 # UNDECIDED bound values.
-GROUNDER_VERSION = "2026-10-24.1"
+# 2026-12-24.1: the objective read from an "avoid stockouts" frame follows the written objectives, so it no
+# longer shifts the COMPOSE indices.
+GROUNDER_VERSION = "2026-12-24.1"
 
 # Rank-only priority ("X first, then Y", no numbers) on a stack that declares no lexicographic method
 # executes as a weighted sum with these per-domain weights (routing 10:1). Nurse and retail define none.
@@ -253,8 +255,9 @@ def _unspecified(tree: Node) -> list[Node]:
 
 def _rewrite(parsed: ParsedProblem, surface: DomainSurface) -> tuple[tuple[Frame, ...], tuple[Notice, ...]]:
     """The default readings no signature carries, applied before the cover. Retail: an "avoid stockouts"
-    frame becomes the stockout objective in its place when soft or unmarked (once, and not at all when the
-    objective is already stated); a hard one becomes the hole-free day form, which no declared constraint
+    frame becomes the stockout objective when soft or unmarked (once, and not at all when the objective is
+    already stated), placed after the other frames because COMPOSE indices count the objective frames as
+    written; a hard one becomes the hole-free day form, which no declared constraint
     covers. A frame whose bound is UNDECIDED is dropped, with a notice. Every other frame (a frame hole, a
     vehicle count) passes through."""
     undecided = [tree for tree, _ in parsed.frames if any(n.get("op") == "undecided" for n in walk(tree))]
@@ -270,17 +273,18 @@ def _rewrite(parsed: ParsedProblem, surface: DomainSurface) -> tuple[tuple[Frame
         if not stockout
     )
     frames: list[Frame] = []
+    added: list[Frame] = []
     notices: tuple[Notice, ...] = ()
     for frame, stockout in zip(given, stockouts, strict=True):
         if stockout and frame.hardness == "HARD":  # no declared no-stockout constraint; the day form is hole-free
             frame = Frame(parse(NO_STOCKOUT, surface.vocab), "HARD")
         elif stockout:
             notices = (STOCKOUT_NOTICE,)
-            frame = Frame(parse(STOCKOUT_OBJECTIVE, surface.vocab))
-            if stated or frame in frames:
-                continue  # the objective is already there: never ground it twice
+            if not stated and not added:  # never ground the objective twice
+                added.append(Frame(parse(STOCKOUT_OBJECTIVE, surface.vocab)))
+            continue
         frames.append(frame)
-    return tuple(frames), notices
+    return (*frames, *added), notices
 
 
 def _normal(tree: Node, surface: DomainSurface) -> Node | None:
