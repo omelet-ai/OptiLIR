@@ -55,7 +55,9 @@ from execution_llm.tier2.surface import DomainSurface
 # UNDECIDED bound values.
 # 2026-12-24.1: the objective read from an "avoid stockouts" frame follows the written objectives, so it no
 # longer shifts the COMPOSE indices.
-GROUNDER_VERSION = "2026-12-24.1"
+# 2026-12-25.1: a variable no binder declares stays unbound when binders are renumbered, so its frame covers
+# nothing. Negated "sacrifice" wording reads as a strict order, and "절대" on a numeric limit does not.
+GROUNDER_VERSION = "2026-12-25.1"
 
 # Rank-only priority ("X first, then Y", no numbers) on a stack that declares no lexicographic method
 # executes as a weighted sum with these per-domain weights (routing 10:1). Nurse and retail define none.
