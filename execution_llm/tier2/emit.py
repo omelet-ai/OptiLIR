@@ -263,7 +263,10 @@ def parse_composition(line: str) -> Composition:
         weights: dict[int, str] = {}
         for part in filter(None, (p.strip() for p in body.split(","))):
             idx, weight = part.split("=", 1)
-            weights[int(idx)] = weight.strip()
+            index = int(idx)
+            if index in weights:
+                raise ValueError(f"duplicate objective index {index} in weighted_sum")
+            weights[index] = weight.strip()
         if not weights:
             raise ValueError("weighted_sum needs weights")
         return Composition("weighted_sum", weights=weights)

@@ -53,8 +53,10 @@ from execution_llm.tier2.surface import DomainSurface
 # stockout objective.
 # 2026-10-24.1: UNSPECIFIED aggregations through the plain-reading table, UNEXPRESSED residual lines and
 # UNDECIDED bound values.
+# 2026-12-24.1: the objective read from an "avoid stockouts" frame follows the written objectives, so it no
+# longer shifts the COMPOSE indices.
 # 2026-12-25.1: a variable no binder declares stays unbound when binders are renumbered, so its frame covers
-# nothing.
+# nothing. Negated "sacrifice" wording reads as a strict order, and "절대" on a numeric limit does not.
 GROUNDER_VERSION = "2026-12-25.1"
 
 # Rank-only priority ("X first, then Y", no numbers) on a stack that declares no lexicographic method
@@ -66,8 +68,8 @@ RANK_WEIGHTS: dict[str, tuple[str, str]] = {"routing": ("10/11", "1/11")}
 
 class GroundingError(ValueError):
     """The IR parsed but cannot be grounded: a population slot that needs catalog members, one
-    constraint stated twice with the same strength, a composition line that names a missing objective,
-    an unknown rule family, ..."""
+    constraint stated twice with the same strength, one objective stated twice, a composition line that
+    names a missing objective or gives a weight that is not positive, an unknown rule family, ..."""
 
 
 @dataclass(frozen=True)
@@ -255,8 +257,9 @@ def _unspecified(tree: Node) -> list[Node]:
 
 def _rewrite(parsed: ParsedProblem, surface: DomainSurface) -> tuple[tuple[Frame, ...], tuple[Notice, ...]]:
     """The default readings no signature carries, applied before the cover. Retail: an "avoid stockouts"
-    frame becomes the stockout objective in its place when soft or unmarked (once, and not at all when the
-    objective is already stated); a hard one becomes the hole-free day form, which no declared constraint
+    frame becomes the stockout objective when soft or unmarked (once, and not at all when the objective is
+    already stated), placed after the other frames because COMPOSE indices count the objective frames as
+    written; a hard one becomes the hole-free day form, which no declared constraint
     covers. A frame whose bound is UNDECIDED is dropped, with a notice. Every other frame (a frame hole, a
     vehicle count) passes through."""
     undecided = [tree for tree, _ in parsed.frames if any(n.get("op") == "undecided" for n in walk(tree))]
@@ -272,17 +275,18 @@ def _rewrite(parsed: ParsedProblem, surface: DomainSurface) -> tuple[tuple[Frame
         if not stockout
     )
     frames: list[Frame] = []
+    added: list[Frame] = []
     notices: tuple[Notice, ...] = ()
     for frame, stockout in zip(given, stockouts, strict=True):
         if stockout and frame.hardness == "HARD":  # no declared no-stockout constraint; the day form is hole-free
             frame = Frame(parse(NO_STOCKOUT, surface.vocab), "HARD")
         elif stockout:
             notices = (STOCKOUT_NOTICE,)
-            frame = Frame(parse(STOCKOUT_OBJECTIVE, surface.vocab))
-            if stated or frame in frames:
-                continue  # the objective is already there: never ground it twice
+            if not stated and not added:  # never ground the objective twice
+                added.append(Frame(parse(STOCKOUT_OBJECTIVE, surface.vocab)))
+            continue
         frames.append(frame)
-    return tuple(frames), notices
+    return (*frames, *added), notices
 
 
 def _normal(tree: Node, surface: DomainSurface) -> Node | None:
@@ -367,9 +371,12 @@ def _stated_weights(objective_refs: list[str], composition: Composition) -> dict
         if not 1 <= index <= len(objective_refs):
             raise GroundingError(f"COMPOSE names an objective index that has no frame: {index}")
         try:
-            stated[objective_refs[index - 1]] = Fraction(weight)
+            share = Fraction(weight)
         except (ValueError, ZeroDivisionError) as error:  # e.g. "1/0" from output decoded without the grammar
             raise GroundingError(f"COMPOSE weight is not a valid fraction: {weight!r}") from error
+        if share <= 0:  # the grammar admits a zero weight; a decision holds positive weights only
+            raise GroundingError(f"COMPOSE weight is not positive: {weight!r}")
+        stated[objective_refs[index - 1]] = share
     rest = [ref for ref in objective_refs if ref not in stated]
     out = {ref: _fraction(w) for ref, w in stated.items()}
     if rest:

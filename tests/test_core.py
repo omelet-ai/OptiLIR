@@ -118,9 +118,19 @@ def test_release_irs_parse_and_reemit_canonically(domain, ir):
     assert ir_digest(parse_problem(text, vocab), vocab) == ir_digest(parsed, vocab)
 
 
+def test_boolean_accessor_keeps_both_arguments():
+    vocab = SURFACES["nurse"].vocab
+    ir = "EACH(x0 in workers): EACH(x1 in shift_instances WHERE NOT eligible(x0, x1)): NOT ASSIGNED_TO(x0, x1)"
+    assert emit_problem(list(parse_problem(ir, vocab).frames), vocab) == ir
+
+
 # Malformed or truncated outputs, each tripping a different failure inside the parser.
 MALFORMED = [
     ("routing", "MINIMIZE( SUM(x0 in routes: no_such_measure(x0)) )"),
+    ("routing", "MINIMIZE( SUM(x0 in routes: travel_distance(x0, HOLE(value))) )"),
+    ("routing", "EACH((x0, x1) in pairs(visits, same_coordinate)): TOGETHER(x0, x1, route, HOLE(value))"),
+    ("retail", "MAXIMIZE( profit[x0] )"),
+    ("routing", "EACH(x0 in routes): travel_distance(x0[x1]) <= 5 km"),
     ("routing", "MINIMIZE( SUM(x0 in"),
     ("routing", "[HARD]"),
     ("routing", "[HARD] EACH(x0 in visits): TOGETHER(x0, x0)"),
@@ -139,18 +149,44 @@ def test_unparsable_output_is_a_value_error(domain, ir):
         parse_problem(ir, SURFACES[domain].vocab)
 
 
-def test_evaluation_scores_malformed_outputs_per_row(monkeypatch):
+@pytest.mark.parametrize(("domain", "ir"), MALFORMED)
+def test_evaluation_scores_malformed_outputs_per_row(monkeypatch, domain, ir):
     import importlib.util
 
     monkeypatch.delenv("EXECUTION_LLM_REGISTRY", raising=False)
     spec = importlib.util.spec_from_file_location("evaluate", ROOT / "scripts" / "evaluate.py")
     evaluate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(evaluate)
-    domain, ir = RELEASE_IRS[0]
-    row = {"id": "t", "domain": domain, "decision_kind": "execute", "stratum": "t", "language": "en", "ir": ir}
-    results = evaluate.score([row] * 3, ["MINIMIZE( SUM(x0 in", "[HARD]", ir])
-    assert [r["outcome"] for r in results] == ["parse_error", "parse_error", None]
-    assert [r["ir_match"] for r in results] == [False, False, True]
+    row = {"id": "t", "domain": domain, "decision_kind": "unsupported", "stratum": "t", "language": "en", "ir": NO_INTENT}
+    results = evaluate.score([row, row], [ir, NO_INTENT])
+    assert [r["outcome"] for r in results] == ["parse_error", None]
+    assert [r["ir_match"] for r in results] == [False, True]
+
+
+ROUTING_OBJECTIVES = "MINIMIZE( SUM(x0 in routes: travel_distance(x0)) )\nMINIMIZE( SUM(x1 in routes: duration(x1)) )"
+
+
+@pytest.mark.parametrize("weights", ["1=1/4, 1=3/4", "1=3/4, 1=1/4", "1=1/2, 1=1/2", "1=1/4, 01=3/4"])
+def test_weighted_sum_rejects_duplicate_objective_indices(weights, registry_path):
+    from execution_llm.grounding.grounder import ground_ir
+    from execution_llm.grounding.inputs import sampler_inputs
+
+    ir = f"{ROUTING_OBJECTIVES}\nCOMPOSE(weighted_sum: {weights})"
+    surface = SURFACES["routing"]
+    with pytest.raises(ValueError, match="duplicate objective index 1"):
+        parse_problem(ir, surface.vocab)
+    with pytest.raises(ValueError, match="duplicate objective index 1"):
+        ground_ir(ir, sampler_inputs("routing"), surface)
+
+
+def test_partial_weighted_sum_leaves_the_remainder_for_the_other_objective():
+    from execution_llm.grounding.grounder import _stated_weights
+
+    ir = f"{ROUTING_OBJECTIVES}\nCOMPOSE(weighted_sum: 1=1/4)"
+    composition = parse_problem(ir, SURFACES["routing"].vocab).composition
+    assert composition is not None and composition.weights == {1: "1/4"}
+    refs = ["objective:distance_cost", "objective:duration_cost"]
+    assert _stated_weights(refs, composition) == {"objective:distance_cost": "1/4", "objective:duration_cost": "3/4"}
 
 
 def test_composition_weight_that_is_no_fraction_is_a_grounding_error():
@@ -229,8 +265,7 @@ _DECLARED = {
 }
 
 
-@pytest.fixture
-def registry_path(tmp_path, monkeypatch):
+def _registry(declared):
     entries = {}
     for domain, server in (
         ("routing", "advanced-routing"),
@@ -242,7 +277,7 @@ def registry_path(tmp_path, monkeypatch):
             semantic_version="authored-test-1",
             composition_methods=("weighted_sum",),
             max_weighted_terms=1,
-            **_DECLARED[domain],
+            **declared[domain],
         )
         _, ref = _semantic_ref(semantic)
         entries[domain] = RegistryEntry(
@@ -256,8 +291,13 @@ def registry_path(tmp_path, monkeypatch):
                 rejection_reason="test fixture has no solver binding",
             ),
         )
+    return Registry(domains=entries)
+
+
+@pytest.fixture
+def registry_path(tmp_path, monkeypatch):
     path = tmp_path / "registry.json"
-    path.write_text(Registry(domains=entries).model_dump_json(), encoding="utf-8")
+    path.write_text(_registry(_DECLARED).model_dump_json(), encoding="utf-8")
     monkeypatch.setenv("EXECUTION_LLM_REGISTRY", str(path))
     return path
 
@@ -301,6 +341,45 @@ def test_registry_rejects_bad_data(registry_path, fault):
         domain_projection("routing")
 
 
+def test_domain_inputs_follow_the_active_registry(registry_path, tmp_path, monkeypatch):
+    from execution_llm.grounding.decide import decide, domain_inputs
+
+    ir = (
+        "MINIMIZE( SUM(w in workers: overtime_hours(w)) )\n"
+        "EACH(w in workers): EACH(win in windows(WEEK, 1)): "
+        "SUM(a in assignments(w) WHERE DURING(interval(a), win): work_hours(a)) <= 44 h"
+    )
+
+    def strength():
+        return decide(ir, "nurse")["decision"]["constraints"][0]["strength"]["kind"]
+
+    inputs = domain_inputs("nurse")
+    assert strength() == "soft"
+    assert domain_inputs("nurse") is inputs
+
+    nurse = _DECLARED["nurse"]
+    hard = nurse["constraints"][0].model_copy(update={"default_hardness": "hard"})
+    alternate = _registry({**_DECLARED, "nurse": {**nurse, "constraints": (hard,)}})
+    path = tmp_path / "alternate.json"
+    path.write_text(alternate.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("EXECUTION_LLM_REGISTRY", str(path))
+    assert strength() == "hard"
+
+    path.write_bytes(registry_path.read_bytes())
+    assert strength() == "soft"
+    assert domain_inputs("nurse") is not inputs
+
+    monkeypatch.setenv("EXECUTION_LLM_REGISTRY", str(tmp_path / "missing.json"))
+    with pytest.raises(FileNotFoundError):
+        decide(ir, "nurse")
+    with pytest.raises(SystemExit, match="FileNotFoundError"):
+        _evaluate_script().check_registry([{"domain": "nurse"}])
+
+    monkeypatch.delenv("EXECUTION_LLM_REGISTRY")
+    with pytest.raises(ValueError, match="EXECUTION_LLM_REGISTRY"):
+        decide(ir, "nurse")
+
+
 def test_grounding_contracts_use_only_the_supplied_registry(registry_path):
     from execution_llm.grounding.decide import decide, domain_inputs, rank_only, user_text
     from execution_llm.grounding.grounder import ground_ir
@@ -327,6 +406,31 @@ def test_grounding_contracts_use_only_the_supplied_registry(registry_path):
         decide("not an IR", "routing")
     assert user_text([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}]) == "a c"
     assert rank_only("거리 먼저, 그다음 시간") and not rank_only("거리 먼저, 시간은 절대 맞바꾸지 마")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("거리를 희생하지 말고 그다음 시간을 줄여줘", False),
+        ("거리는 양보하지 마시고 그다음 시간을 줄여줘", False),
+        ("거리 희생 없이 그다음 시간을 줄여줘", False),
+        ("Distance first, then time. Never sacrifice distance for time.", False),
+        ("Distance first, then time, without sacrificing distance.", False),
+        ("거리를 조금 희생해도 괜찮으니 시간 먼저, 그다음 거리", True),
+        ("거리를 꼭 양보하지 않아도 되지만 시간 먼저, 그다음 거리", True),
+        ("Time first, then distance. You can sacrifice some distance.", True),
+        # "절대" on a numeric limit leaves the order as it is; on the order itself it still counts
+        ("경로는 절대 80km를 넘기지 말고, 거리 먼저 그다음 시간을 줄여줘", True),
+        ("경로는 80km를 절대 넘기지 말고, 거리 먼저 그다음 시간을 줄여줘", True),
+        ("경로는 절대로 1,000 km를 초과하면 안 되고, 거리 먼저 그다음 시간", True),
+        ("경로는 절대 80km를 넘기지 말고, 거리 먼저 그다음 시간인데 순서는 절대 바뀌면 안 돼요", False),
+        ("거리 먼저 그다음 시간, 순서는 절대 바꾸지 말고 경로는 80km를 넘기지 마", False),
+    ],
+)
+def test_rank_only_reads_sacrifice_and_limit_wording(text, expected):
+    from execution_llm.grounding.decide import rank_only
+
+    assert rank_only(text) is expected
 
 
 def test_a_constraint_the_registry_does_not_declare_is_a_grounding_error(registry_path):
@@ -370,6 +474,28 @@ def test_grading_fills_in_the_default_the_registry_declares(registry_path):
     assert argument.value.model_dump(mode="json") == {"type": "duration", "value": "45", "unit_ref": "unit:hour"}
 
 
+@pytest.mark.parametrize("composition", ["", "\nCOMPOSE(weighted_sum: 1=1/2, 2=1/2)", "\nCOMPOSE(lexicographic: 1 > 2)"])
+def test_an_objective_stated_twice_is_a_grounding_error(registry_path, composition):
+    from execution_llm.grounding.decide import decide, domain_inputs
+    from execution_llm.grounding.grounder import GroundingError
+
+    domain_inputs.cache_clear()
+    ir = "MINIMIZE( SUM(x0 in routes: travel_distance(x0)) )\nMINIMIZE( SUM(x1 in routes: travel_distance(x1)) )"
+    with pytest.raises(GroundingError, match="same objective: objective:distance_cost"):
+        decide(ir + composition, "routing", "x")
+
+
+@pytest.mark.parametrize("weight", ["0", "0/5", "0.0", "-1/2"])
+def test_a_composition_weight_that_is_not_positive_is_a_grounding_error(weight):
+    from execution_llm.grounding.grounder import GroundingError, _stated_weights
+    from execution_llm.tier2.emit import Composition
+
+    refs = ["objective:a", "objective:b"]
+    for weights in ({1: "1", 2: weight}, {1: weight}):
+        with pytest.raises(GroundingError, match="not positive"):
+            _stated_weights(refs, Composition("weighted_sum", weights=weights))
+
+
 def test_an_objective_the_registry_does_not_declare_is_a_grounding_error(registry_path):
     from execution_llm.grounding.decide import decide, domain_inputs
     from execution_llm.grounding.grounder import GroundingError
@@ -377,6 +503,30 @@ def test_an_objective_the_registry_does_not_declare_is_a_grounding_error(registr
     domain_inputs.cache_clear()
     with pytest.raises(GroundingError, match="does not declare objective:fuel_cost"):
         decide("MINIMIZE( SUM(x0 in routes: fuel_cost(x0)) )", "routing", "x")
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+def test_an_avoid_stockouts_rule_does_not_shift_the_stated_weights(position):
+    from execution_llm.grounding.grounder import STOCKOUT_OBJECTIVE, _landed, _rewrite, _stated_weights
+
+    surface = SURFACES["retail"]
+    lines = ["MAXIMIZE( profit )", "MINIMIZE( waste_rate )"]
+    lines.insert(position, "EACH(d in days(horizon)): in_stock(d)")
+    parsed = parse_problem("\n".join([*lines, "COMPOSE(weighted_sum: 1=3/5, 2=1/5)"]), surface.vocab)
+    frames, notices = _rewrite(parsed, surface)
+    assert [notice.code for notice in notices] == ["stockout_objective"]
+    refs = [ref for frame in frames for ref in _landed(frame, surface)]
+    assert _stated_weights(refs, parsed.composition) == {
+        "objective:maximize_profit": "3/5",
+        "objective:minimize_waste": "1/5",
+        "objective:minimize_stockout": "1/5",
+    }
+    # a stockout objective the user states as such is counted where it is written
+    stated = parse_problem("\n".join([STOCKOUT_OBJECTIVE, *lines]), surface.vocab)
+    frames, _ = _rewrite(stated, surface)
+    assert [ref for frame in frames for ref in _landed(frame, surface)] == [
+        "objective:minimize_stockout", "objective:maximize_profit", "objective:minimize_waste",
+    ]
 
 
 def test_completeness_checks_the_parameters_a_signature_declares():

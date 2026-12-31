@@ -229,6 +229,9 @@ def _execute_body(covers: tuple[FrameCover, ...], inputs: SamplerInputs) -> Exec
     undeclared = [ref for ref in objectives if ref not in inputs.snapshot.objective_refs]
     if undeclared:  # as `_strength` does for a constraint
         raise _Blocked(f"the registry does not declare {undeclared[0]}")
+    duplicate = next((ref for ref in objectives if objectives.count(ref) > 1), None)
+    if duplicate:  # an objective stated twice has no declared reading, like a constraint stated twice
+        raise _Blocked(f"two frames land on the same objective: {duplicate}")
     # the decision contract keeps selections sorted by their canonical encoding; frames come in utterance order
     constraints.sort(
         key=lambda c: json.dumps(c.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
