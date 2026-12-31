@@ -52,7 +52,16 @@ COMPARATORS = {
     "MULTIPLE_OF": "multiple_of",
 }
 FLIP = {"le": "ge", "ge": "le", "lt": "gt", "gt": "lt", "eq": "eq", "ne": "ne"}
-PREDICATES = {"TOGETHER", "ORDERED_BY", "OVERLAPS", "ASSIGNED", "ASSIGNED_TO", "DURING", "HAS", "MATCHES"}
+PREDICATE_ARITIES = {
+    "TOGETHER": 3,
+    "ORDERED_BY": 3,
+    "OVERLAPS": 2,
+    "ASSIGNED": 1,
+    "ASSIGNED_TO": 2,
+    "DURING": 2,
+    "HAS": 2,
+    "MATCHES": 2,
+}
 POPULATION_CTORS = {"positions", "adjacent", "pairs", "keys"}
 
 
@@ -206,7 +215,7 @@ class _Parser:
         if tok == "NOT":
             self.take()
             return {"op": "not", "pred": self.predicate()}
-        if tok in PREDICATES:
+        if tok in PREDICATE_ARITIES:
             self.take()
             self.take("(")
             args = [self.term()]
@@ -226,6 +235,9 @@ class _Parser:
         return {"op": COMPARATORS[cmp], "left": left, "right": right}
 
     def _predicate(self, name: str, args: list[Node]) -> Node:
+        expected = PREDICATE_ARITIES[name]
+        if len(args) != expected:
+            raise ValueError(f"wrong argument count for {name} (expected {expected}, got {len(args)})")
         if name == "TOGETHER":
             return {"op": "together", "a": args[0], "b": args[1], "container_sort": args[2]["ref"]}
         if name == "ORDERED_BY":
@@ -394,6 +406,8 @@ class _Parser:
             key = {"op": "var", "ref": self.take()}
             self.take("]")
         if self.peek() != "(":
+            if key is not None:
+                raise ValueError(f"bare name {name!r} cannot have a key")
             if name in self.vocab.measures:  # a bare measure name, read on the planning horizon
                 return {
                     "op": "measure",
@@ -408,6 +422,8 @@ class _Parser:
             args.append(self.term())
         self.take(")")
         if name in self.vocab.measures:
+            if len(args) != 1:
+                raise ValueError(f"{name} expects one owner, got {len(args)}")
             node: Node = {"op": "measure", "ref": self.vocab.measures[name].ref, "of": args[0]}
             if key is not None:
                 node["key"] = key
